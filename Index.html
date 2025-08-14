@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Weather App</title>
+<style>
+  body{font-family:-apple-system,system-ui,sans-serif;margin:12px;max-width:900px}
+  h3{margin:0 0 10px}
+  input,select,button{font-size:16px;padding:8px;border:1px solid #ccc;border-radius:8px}
+  button{background:#f7f7f7} button:active{transform:scale(.99)}
+  .grid{display:grid;gap:8px}
+  .two{grid-template-columns:1fr 1fr} .one{grid-template-columns:1fr}
+  #current{display:none;border:1px solid #eee;border-radius:12px;padding:12px;margin-top:10px;align-items:center;gap:12px;grid-template-columns:64px 1fr}
+  #days{display:grid;grid-template-columns:repeat(5,minmax(130px,1fr));gap:10px}
+  @media (max-width:640px){#days{grid-template-columns:repeat(2,1fr)}}
+  @media (max-width:420px){#days{grid-template-columns:1fr}}
+</style>
+
+<div>
+  <h3>OpenWeather — Current Weather + 5-Day Forecast</h3>
+
+  <div class="grid two">
+    <label>City
+      <input id="city" placeholder="Dubai">
+    </label>
+    <label>Units
+      <select id="units">
+        <option value="metric" selected>Metric (°C)</option>
+        <option value="imperial">Imperial (°F)</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="grid two" style="margin-top:8px">
+    <input id="key" type="password" placeholder="Paste your OpenWeather API key">
+    <button id="go">Get Weather</button>
+  </div>
+
+  <div id="err" style="color:#b00020;margin-top:8px;white-space:pre-wrap"></div>
+  <div id="where" style="color:#666;margin-top:6px"></div>
+
+  <!-- CURRENT CONDITIONS -->
+  <div id="current">
+    <img id="curIcon" alt="icon" width="64" height="64">
+    <div>
+      <div id="curLine" style="font-size:20px;font-weight:600"></div>
+      <div id="curDesc" style="color:#666;margin-top:2px"></div>
+      <div id="curMeta" style="color:#666;margin-top:4px"></div>
+    </div>
+  </div>
+
+  <h4 style="margin:14px 0 6px">5-Day Forecast</h4>
+  <div id="days"></div>
+</div>
+
+<script>
+const cityEl  = document.getElementById('city');
+const unitsEl = document.getElementById('units');
+const keyEl   = document.getElementById('key');
+const goBtn   = document.getElementById('go');
+const errBox  = document.getElementById('err');
+const where   = document.getElementById('where');
+
+const current   = document.getElementById('current');
+const curIcon   = document.getElementById('curIcon');
+const curLine   = document.getElementById('curLine');
+const curDesc   = document.getElementById('curDesc');
+const curMeta   = document.getElementById('curMeta');
+const daysGrid  = document.getElementById('days');
+
+function fmtTimeWithOffset(epochSecondsUTC, offsetSeconds) {
+  const d = new Date((epochSecondsUTC + offsetSeconds) * 1000);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+goBtn.onclick = async () => {
+  errBox.textContent = ''; where.textContent=''; daysGrid.innerHTML='';
+  current.style.display='none';
+
+  const q = cityEl.value.trim(), units = unitsEl.value, key = keyEl.value.trim();
+  if (!q)   { errBox.textContent = 'Please enter a city.'; return; }
+  if (!key) { errBox.textContent = 'Please paste your OpenWeather API key.'; return; }
+
+  const symbol = units === 'metric' ? '°C' : '°F';
+
+  try {
+    // CURRENT
+    const curUrl = new URL('https://api.openweathermap.org/data/2.5/weather');
+    curUrl.searchParams.set('q', q);
+    curUrl.searchParams.set('units', units);
+    curUrl.searchParams.set('appid', key);
+
+    const curRes  = await fetch(curUrl);
+    const curText = await curRes.text();
+    let curData;
+    try { curData = JSON.parse(curText); } catch { throw new Error('Unexpected response (current).'); }
+    if (!curRes.ok) { throw new Error('Error ' + curRes.status + ': ' + (curData && curData.message || 'Request failed')); }
+
+    where.textContent = curData.name || q;
+
+    const w  = (curData.weather && curData.weather[0]) ? curData.weather[0] : { icon:'01d', description:'—' };
+    const m  = curData.main || {};
+    const wn = curData.wind || {};
+    const tz = typeof curData.timezone === 'number' ? curData.timezone : 0;
+    const sr = curData.sys && curData.sys.sunrise ? fmtTimeWithOffset(curData.sys.sunrise, tz) : '—';
+    const ss = curData.sys && curData.sys.sunset  ? fmtTimeWithOffset(curData.sys.sunset,  tz) : '—';
+
+    curIcon.src = `https://openweathermap.org/img/wn/${w.icon}@2x.png`;
+    curIcon.alt = w.description || 'icon';
+    curLine.innerHTML = `${Math.round(m.temp)}${symbol} • Feels like ${Math.round(m.feels_like)}${symbol}`;
+    curDesc.textContent = w.description || '—';
+    curMeta.innerHTML = `Humidity ${m.humidity ?? '—'}% • Wind ${wn.speed ?? '—'} ${units==='metric'?'m/s':'mph'} • Sunrise ${sr} • Sunset ${ss}`;
+    current.style.display = 'grid';
+
+    // FORECAST + rain
+    const url = new URL('https://api.openweathermap.org/data/2.5/forecast');
+    url.searchParams.set('q', q);
+    url.searchParams.set('units', units);
+    url.searchParams.set('appid', key);
+
+    const res  = await fetch(url);
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch { throw new Error('Unexpected response (forecast).'); }
+    if (!res.ok) { throw new Error('Error ' + res.status + ': ' + (data && data.message || 'Request failed')); }
+
+    const groups = {};
+    for (const item of data.list || []) {
+      const day = item.dt_txt.slice(0,10);
+      (groups[day] = groups[day] || []).push(item);
+    }
+
+    const dates = Object.keys(groups).sort().slice(0,5);
+    for (const d of dates) {
+      const slices = groups[d];
+      const pick = slices.find(x => x.dt_txt.includes('12:00:00')) || slices[Math.floor(slices.length/2)];
+
+      const temps = slices.map(x => (x.main && typeof x.main.temp === 'number') ? x.main.temp : null).filter(x => x !== null);
+      const tmin = temps.length ? Math.min(...temps) : null;
+      const tmax = temps.length ? Math.max(...temps) : null;
+
+      const popValues = slices.map(x => (typeof x.pop === 'number') ? Math.round(x.pop * 100) : 0);
+      const popMax = popValues.length ? Math.max(...popValues) : 0;
+
+      const rainValues = slices.map(x => x.rain && typeof x.rain['3h'] === 'number' ? x.rain['3h'] : 0);
+      const rainTotal = rainValues.reduce((a,b)=>a+b, 0);
+      const rainStr = rainTotal > 0 ? `${rainTotal.toFixed(1)} mm` : '0 mm';
+      const rainBadge = popMax >= 50 ? ' ☔️' : '';
+
+      const when = new Date((pick.dt || slices[0].dt) * 1000);
+      const label = when.toLocaleDateString(undefined, { weekday:'short', month:'short', day:'numeric' });
+
+      const wf = (pick.weather && pick.weather[0]) ? pick.weather[0] : { icon:'01d', description:'—' };
+      const iconUrl = `https://openweathermap.org/img/wn/${wf.icon}@2x.png`;
+      const desc = wf.description;
+
+      const card = document.createElement('div');
+      card.style.cssText = 'border:1px solid #eee;border-radius:12px;padding:10px;text-align:center;display:grid;gap:6px';
+      card.innerHTML = `
+        <div style="color:#666">${label}</div>
+        <img src="${iconUrl}" alt="${desc}" width="64" height="64">
+        <div><strong>${tmin==null?'—':Math.round(tmin)+symbol}</strong>
+             – <strong>${tmax==null?'—':Math.round(tmax)+symbol}</strong></div>
+        <div style="color:#666">${desc}</div>
+        <div style="color:#444">Rain chance: <b>${popMax}%</b>${rainBadge} • Total: <b>${rainStr}</b></div>
+      `;
+      daysGrid.appendChild(card);
+    }
+  } catch (e) {
+    errBox.textContent = e.message;
+  }
+};
+</script>
